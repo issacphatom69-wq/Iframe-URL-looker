@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>iFrame URL Viewer (Client-Side Proxy)</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Custom styles for the iframe container */
+        .iframe-container {
+            height: calc(100vh - 18rem); /* Adjusted height to accommodate the new instruction panel */
+            min-height: 400px;
+        }
+        #contentFrame {
+            width: 100%;
+            height: 100%;
+            border: 1px solid #e5e7eb;
+            border-radius: 0.5rem;
+        }
+    </style>
+    <script>
+        // The default music player to load on startup. This is a direct MP3 link from the Internet Archive.
+        const defaultMusicUrl = "https://archive.org/download/CantorMandel-Shir-Hashirim/01-Shabbos_Mussaf_Ahavat_Olam.mp3";
+
+        // Function to display an error message
+        function displayError(message) {
+            const errorMsg = document.getElementById('errorMsg');
+            const contentFrame = document.getElementById('contentFrame');
+            
+            errorMsg.textContent = message;
+            errorMsg.classList.remove('hidden');
+            contentFrame.classList.add('hidden');
+            contentFrame.src = 'about:blank'; // Clear the frame content
+        }
+
+        // Function to handle loading the URL into the iframe
+        function loadUrl() {
+            const urlInput = document.getElementById('urlInput');
+            const contentFrame = document.getElementById('contentFrame');
+            const url = urlInput.value.trim();
+
+            document.getElementById('errorMsg').classList.add('hidden');
+            document.getElementById('loadingMsg').classList.remove('hidden');
+            contentFrame.classList.remove('hidden');
+            contentFrame.src = 'about:blank'; // Reset the frame source immediately
+
+            if (!url) {
+                document.getElementById('loadingMsg').classList.add('hidden');
+                return;
+            }
+
+            let safeUrl = url;
+            
+            // --- YOUTUBE LOGIC: Convert standard YouTube links to embed format ---
+            const ytWatchRegex = /(?:youtube\.com\/(?:watch\?v=|v\/)|youtu\.be\/)([\w-]{11})/;
+            const ytMatch = safeUrl.match(ytWatchRegex);
+
+            if (ytMatch) {
+                const videoId = ytMatch[1];
+                safeUrl = `https://www.youtube.com/embed/${videoId}`;
+                console.log(`Rewriting YouTube URL to embed format: ${safeUrl}`);
+            }
+            // --- END YOUTUBE LOGIC ---
+
+            // 1. Ensure a protocol is present, defaulting to HTTPS.
+            if (!safeUrl.startsWith('http://') && !safeUrl.startsWith('https://')) {
+                safeUrl = 'https://' + safeUrl;
+            } 
+            
+            // 2. IMPORTANT: If the user explicitly provided HTTP, try HTTPS first to avoid Mixed Content errors.
+            if (safeUrl.startsWith('http://')) {
+                console.log(`Attempting to load secure version to avoid Mixed Content error: ${safeUrl.replace('http://', 'https://')}`);
+                safeUrl = safeUrl.replace('http://', 'https://');
+            }
+            
+            console.log(`Loading URL into iFrame: ${safeUrl}`);
+            contentFrame.src = safeUrl;
+
+            // Set a generous timeout to check if the content *failed* to load properly (due to blocks)
+            let loadAttemptTimeout = setTimeout(() => {
+                document.getElementById('loadingMsg').classList.add('hidden');
+                try {
+                    // Attempting to access contentDocument will throw a SecurityError if X-Frame-Options/CSP blocks it.
+                    const frameLoc = contentFrame.contentDocument.location.href;
+                    if (frameLoc === 'about:blank' || frameLoc.startsWith('data:')) {
+                         // If it's still blank after timeout, it was likely blocked silently or failed to resolve.
+                         displayError(`The URL "${safeUrl}" failed to load or was silently blocked. This is almost always due to the external website's security policy (X-Frame-Options/CSP) preventing embedding.`);
+                    }
+                } catch (e) {
+                    // This is the most reliable block detection (Security Error)
+                    displayError(`Content for "${safeUrl}" was BLOCKED by the website's security policies (X-Frame-Options or CSP). 
+                                  Note: Main sites like Spotify and YouTube are usually blocked, but the app should have converted your YouTube link to a working embed if possible.`);
+                }
+            }, 2500); // 2.5s delay for network fetch and initial load
+
+            // Clear the timeout if the frame fires a true load event
+            contentFrame.onload = function() {
+                document.getElementById('loadingMsg').classList.add('hidden');
+                clearTimeout(loadAttemptTimeout);
+                console.log(`iFrame successfully fired 'onload' event for ${safeUrl}.`);
+            };
+
+            contentFrame.onerror = function() {
+                document.getElementById('loadingMsg').classList.add('hidden');
+                clearTimeout(loadAttemptTimeout);
+                displayError(`Failed to load resource at "${safeUrl}". Check network or URL.`);
+            };
+        }
+
+        // Function to toggle fullscreen mode for the iframe
+        function toggleFullscreen() {
+            // Target the container element instead of the iframe itself
+            const element = document.getElementById('iframe-container');
+            
+            if (document.fullscreenElement) {
+                // Exit fullscreen
+                if (document.exitFullscreen) {
+                    document.exitFullscreen();
+                } else if (document.mozCancelFullScreen) { /* Firefox */
+                    document.mozCancelFullScreen();
+                } else if (document.webkitExitFullscreen) { /* Chrome, Safari and Opera */
+                    document.webkitExitFullscreen();
+                } else if (document.msExitFullscreen) { /* IE/Edge */
+                    document.msExitFullscreen();
+                }
+            } else {
+                // Check if fullscreen is enabled/allowed at all
+                if (!document.fullscreenEnabled) {
+                    displayError("Fullscreen mode is blocked by the browser or the hosting environment's security policy.");
+                    return;
+                }
+
+                // Request fullscreen for the container element with error handling
+                try {
+                    if (element.requestFullscreen) {
+                        element.requestFullscreen().catch(err => {
+                            // Handle promise rejection (e.g., if policy blocks it)
+                            displayError(`Fullscreen access denied. The host environment prevents this action. Error: ${err.name}`);
+                        });
+                    } else if (element.mozRequestFullScreen) { /* Firefox */
+                        element.mozRequestFullScreen();
+                    } else if (element.webkitRequestFullscreen) { /* Chrome, Safari and Opera */
+                        element.webkitRequestFullscreen();
+                    } else if (element.msRequestFullscreen) { /* IE/Edge */
+                        element.msRequestFullscreen();
+                    }
+                } catch(e) {
+                    // Fallback for immediate sync errors
+                    displayError(`Fullscreen access denied. The host environment prevents this action. Error: ${e.message}`);
+                }
+            }
+        }
+
+        // Add event listener for the button and the Enter key
+        document.addEventListener('DOMContentLoaded', () => {
+            document.getElementById('loadButton').addEventListener('click', loadUrl);
+            document.getElementById('fullscreenButton').addEventListener('click', toggleFullscreen); // New Fullscreen handler
+            document.getElementById('urlInput').addEventListener('keypress', function(e) {
+                if (e.key === 'Enter') {
+                    e.preventDefault(); // Prevent form submission if input is in a form
+                    loadUrl();
+                }
+            });
+            
+            // Set the music URL and load on startup
+            document.getElementById('urlInput').value = defaultMusicUrl; 
+            loadUrl();
+        });
+
+    </script>
+</head>
+<body class="bg-gray-50 min-h-screen font-sans antialiased p-4 sm:p-8">
+
+    <div class="max-w-4xl mx-auto">
+        <header class="text-center mb-6">
+            <h1 class="text-3xl font-extrabold text-indigo-700">iFrame URL Viewer (Client-Side Proxy)</h1>
+            <p class="text-gray-500 text-sm mt-1 font-bold text-red-600">⚠ Warning: Most major sites (Spotify, Google, YouTube, etc.) cannot be loaded due to security settings.</p>
+        </header>
+
+        <!-- Input and Button Area -->
+        <div class="flex flex-col gap-3 mb-6 p-4 bg-white rounded-xl shadow-lg sm:flex-row">
+            <input 
+                id="urlInput" 
+                type="text" 
+                placeholder="Enter URL (e.g., direct MP3 link, working embed, or standard YouTube link)" 
+                class="flex-grow p-3 border border-gray-300 rounded-lg focus:ring-indigo-500 focus:border-indigo-500 transition duration-150"
+            >
+            <div class="flex gap-3"> <!-- Grouping buttons -->
+                <button 
+                    id="loadButton" 
+                    class="bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-3 px-4 rounded-lg shadow-md transition duration-150 transform hover:scale-[1.02] active:scale-[0.98] w-full sm:w-auto"
+                >
+                    Load
+                </button>
+                <button 
+                    id="fullscreenButton" 
+                    class="bg-gray-500 hover:bg-gray-600 text-white font-semibold py-3 px-4 rounded-lg shadow-md transition duration-150 transform hover:scale-[1.02] active:scale-[0.98] w-full sm:w-auto"
+                    title="Toggle Fullscreen"
+                >
+                    Fullscreen
+                </button>
+            </div>
+        </div>
+
+        <!-- Spotify/Blocked Site Explanation -->
+        <div class="p-4 mb-6 bg-yellow-100 border-l-4 border-yellow-500 text-yellow-800 rounded-lg shadow-md">
+            <p class="font-bold">Important Information about Embedding:</p>
+            <ul class="list-disc list-inside text-sm mt-2 space-y-1">
+                <li><span class="font-semibold">Music/Audio:</span> The input box is currently loaded with a direct link to a public domain MP3 file. When loaded, your browser will display a native HTML5 audio player. This is a reliable way to play music.</li>
+                <li><span class="font-semibold">YouTube Links:</span> This application now automatically converts standard YouTube watch links into the working embed format (<code class="font-mono bg-gray-200 p-1 rounded">youtube.com/embed/...</code>).</li>
+                <li><span class="font-semibold">Spotify & Main Sites:</span> The main pages of sites like Spotify (`open.spotify.com`) are still permanently blocked. For these, you must find and use their official embed links.</li>
+                <li><span class="font-semibold">Working URL List:</span> You can check this external Google Doc for a community list of URLs that are known to work with this tool: 
+                    <a href="https://docs.google.com/document/d/1yge36JN1QdS8FkLnGZF1fAjEC6hYTapxcC_LrrXd70o/edit?usp=sharing" target="_blank" class="text-indigo-600 underline hover:text-indigo-800 break-all">Community Working URL List</a>
+                </li>
+            </ul>
+        </div>
+        
+        <!-- Loading Message Box -->
+        <div id="loadingMsg" class="hidden p-4 mb-4 text-sm text-blue-700 bg-blue-100 rounded-lg shadow-inner animate-pulse" role="status">
+            Loading content... Please wait.
+        </div>
+
+        <!-- Error Message Box -->
+        <div id="errorMsg" class="hidden p-4 mb-4 text-base text-red-700 bg-red-100 border-l-4 border-red-500 rounded-lg shadow-inner" role="alert">
+            <!-- Dynamic error content will be inserted here -->
+        </div>
+
+        <!-- iFrame Display Area -->
+        <div id="iframe-container" class="iframe-container bg-white p-2 rounded-xl shadow-2xl overflow-hidden">
+            <!-- Added allowfullscreen attribute for video players to work in fullscreen -->
+            <iframe id="contentFrame" src="about:blank" title="Loaded Web Content" allowfullscreen></iframe>
+        </div>
+
+    </div>
+
+</body>
+</html>
